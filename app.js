@@ -1,0 +1,18 @@
+import {lookup,validatePackage} from './crypto.js';
+const $=id=>document.getElementById(id);let current,busy=false,querySeq=0;
+const db=new Promise((resolve,reject)=>{const r=indexedDB.open('booth-offline',1);r.onupgradeneeded=()=>r.result.createObjectStore('snapshots');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});
+async function load(){const d=await db;return new Promise((resolve,reject)=>{const r=d.transaction('snapshots').objectStore('snapshots').get('current');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);});}
+async function save(p){const d=await db;await new Promise((resolve,reject)=>{const t=d.transaction('snapshots','readwrite');t.objectStore('snapshots').put(p,'current');t.oncomplete=resolve;t.onerror=()=>reject(t.error);t.onabort=()=>reject(t.error);});}
+const time=v=>v?new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'})+' 北京时间':'暂无';
+function render(){ $('fresh').textContent=current?'订单更新时间：'+time(current.updated):'尚未导入数据';$('published').textContent=current?'数据发布时间：'+time(current.publishedAt):'';$('notices').replaceChildren();for(const n of current?.notices||[]){const a=document.createElement('article');for(const [tag,text] of [['h3',(n.pinned?'置顶 · ':'')+n.title],['time',time(n.updated)],['p',n.content]]){const e=document.createElement(tag);e.textContent=text;a.append(e);} $('notices').append(a);}if(!current?.notices.length)$('notices').textContent='暂无公示';}
+function clearResult(){querySeq++;$('success').hidden=true;$('result').textContent='';$('code').textContent='';$('nickname').textContent='';}
+async function accept(p){validatePackage(p);if(current&&p.version<current.version)throw Error('不能覆盖为旧版本');if(current&&p.version===current.version){$('status').textContent='当前已是最新版本。';return;}await save(p);current=p;render();clearResult();$('status').textContent='数据已更新并保存，可离线查询。';}
+async function action(fn){if(busy)return;busy=true;$('update').disabled=true;$('file').disabled=true;try{await fn();}catch(e){$('status').textContent=e.message+(current?'；保留上次数据，可继续离线查询。':'');}finally{busy=false;$('update').disabled=false;$('file').disabled=false;}}
+async function sync(){await action(async()=>{const r=await fetch('./orders.json',{cache:'no-store',signal:AbortSignal.timeout(10000)});if(!r.ok)throw Error('未找到已发布的数据包，请联系摊主或手动导入');await accept(await r.json());});}
+$('file').onchange=()=>action(async()=>{const f=$('file').files[0];if(!f)return;if(f.size>30e6)throw Error('数据包过大');await accept(JSON.parse(await f.text()));$('file').value='';});
+$('update').onclick=sync;
+$('lookup').onsubmit=async e=>{e.preventDefault();clearResult();const seq=querySeq;$('result').textContent='正在验证…';try{if(!current)throw Error('请先导入或更新数据包');const f=new FormData(e.target);const r=await lookup(current,f.get('id'),f.get('marker'));if(seq!==querySeq)return;$('nickname').textContent=r.nickname||'—';$('code').textContent=r.code;$('result').textContent='';$('success').hidden=false;$('success').scrollIntoView({block:'nearest',behavior:'smooth'});}catch(err){if(seq===querySeq)$('result').textContent=err.message;}finally{if(seq===querySeq)e.target.elements.marker.value='';}};
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('code').textContent);$('copy').textContent='已复制';}catch{$('copy').textContent='复制失败，请手动选择号码';}};
+function network(){$('network').textContent=navigator.onLine?'网络可能可用':'离线模式 · 使用本地数据';}window.addEventListener('online',()=>{network();sync();});window.addEventListener('offline',network);network();
+await action(async()=>{current=await load();render();});if(navigator.onLine)sync();
+if('serviceWorker' in navigator)navigator.serviceWorker.register('./sw.js').catch(e=>{$('status').textContent='离线网页缓存失败：'+e.message;});
